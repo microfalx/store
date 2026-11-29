@@ -3,8 +3,8 @@ package net.microfalx.store.core;
 import net.microfalx.lang.*;
 import net.microfalx.lang.annotation.Provider;
 import net.microfalx.lang.annotation.SizeOf;
-import net.microfalx.service.api.Logger;
 import net.microfalx.resource.Resource;
+import net.microfalx.service.api.Logger;
 import net.microfalx.store.api.Store;
 import net.microfalx.store.api.StoreException;
 import net.microfalx.store.api.StoreFactory;
@@ -81,15 +81,21 @@ public class StoreServiceImpl implements StoreService, Initializable, Releasable
     @SuppressWarnings("unchecked")
     public <T extends Identifiable<ID>, ID> Store<T, ID> register(Store.Options options) {
         requireNonNull(options);
-        LOGGER.info("Register store '{}', retention '{}'", options.getName(), formatDuration(options.getRetention()));
-        Resource resource = getDirectory().resolve(options.getId(), Resource.Type.DIRECTORY);
-        try {
-            Store<T, ID> store = (Store<T, ID>) storeFactory.create(options, resource);
-            register(store);
-            return store;
-        } catch (Exception e) {
-            throw new StoreException("Failed to register store '" + options.getName()
-                    + "', directory '" + resource.toURI() + "'", e);
+        Store<T, ID> store = findStore(options.getId());
+        if (store != null) return logAlreadyRegistered(store);
+        synchronized (stores) {
+            store = findStore(options.getId());
+            if (store != null) return logAlreadyRegistered(store);
+            LOGGER.info("Register store '{}', retention '{}'", options.getName(), formatDuration(options.getRetention()));
+            Resource resource = getDirectory().resolve(options.getId(), Resource.Type.DIRECTORY);
+            try {
+                store = (Store<T, ID>) storeFactory.create(options, resource);
+                register(store);
+                return store;
+            } catch (Exception e) {
+                throw new StoreException("Failed to register store '" + options.getName()
+                        + "', directory '" + resource.toURI() + "'", e);
+            }
         }
     }
 
@@ -112,10 +118,8 @@ public class StoreServiceImpl implements StoreService, Initializable, Releasable
      * @param <T>  the item type
      * @return a non-null instance
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     public <T extends Identifiable<ID>, ID> Store<T, ID> getStore(String id) {
-        requireNonNull(id);
-        Store store = stores.get(toIdentifier(id));
+        Store<T, ID> store = findStore(id);
         if (store == null) throw new StoreException("A store with identifier '" + id + "' is not registered");
         return store;
     }
@@ -162,9 +166,22 @@ public class StoreServiceImpl implements StoreService, Initializable, Releasable
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private <T extends Identifiable<ID>, ID> Store<T, ID> findStore(String id) {
+        requireNonNull(id);
+        return (Store<T, ID>) stores.get(toIdentifier(id));
+    }
+
     private void initTasks() {
         threadPool.scheduleAtFixedRate(new MaintenanceTask(), Duration.ofSeconds(5));
         threadPool.scheduleAtFixedRate(new CleanupTask(), Duration.ofHours(1));
+    }
+
+    private <T extends Identifiable<ID>, ID> Store<T, ID> logAlreadyRegistered(Store<T, ID> store) {
+        Store.Options options = store.getOptions();
+        LOGGER.warn("Store '{}' is already registered, retention '{}', directory '{}'",
+                options.getName(), formatDuration(options.getRetention()), getDirectory().resolve(options.getId(), Resource.Type.DIRECTORY));
+        return store;
     }
 
     @SuppressWarnings("rawtypes")
